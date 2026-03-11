@@ -3,6 +3,9 @@ name: Bump Image Ref
 on:
   workflow_call:
     inputs:
+      target_repo:
+        required: true
+        type: string
       image_key:
         required: true
         type: string
@@ -22,6 +25,13 @@ on:
         required: false
         type: string
         default: deploy/image-refs.env
+      base_branch:
+        required: false
+        type: string
+        default: ""
+    secrets:
+      TARGET_REPO_PAT:
+        required: false
 
 permissions:
   contents: write
@@ -35,6 +45,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          repository: ${{ inputs.target_repo }}
+          token: ${{ secrets.TARGET_REPO_PAT != '' && secrets.TARGET_REPO_PAT || github.token }}
           fetch-depth: 0
 
       - name: Update image ref
@@ -71,14 +83,15 @@ jobs:
 
       - name: Open pull request
         env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ secrets.TARGET_REPO_PAT != '' && secrets.TARGET_REPO_PAT || github.token }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
           IMAGE_KEY: ${{ inputs.image_key }}
           IMAGE_NAME: ${{ inputs.image_name }}
           IMAGE_REF: ${{ inputs.image_ref }}
           REFS_FILE: ${{ inputs.refs_file }}
           SOURCE_REPO: ${{ inputs.source_repo }}
           SOURCE_SHA: ${{ inputs.source_sha }}
+          TARGET_REPO: ${{ inputs.target_repo }}
         run: |
           if git diff --quiet -- "$REFS_FILE"; then
             echo "No image ref change detected; skipping PR."
@@ -95,10 +108,16 @@ jobs:
           git commit -m "chore: bump ${IMAGE_NAME} image digest"
           git push origin "$branch"
 
+          if [ -n "$BASE_BRANCH" ]; then
+            target_base="$BASE_BRANCH"
+          else
+            target_base=$(gh api "repos/${TARGET_REPO}" --jq '.default_branch')
+          fi
+
           body=$(printf 'Automated digest bump from [%s@%s](https://github.com/%s/commit/%s).\n\nUpdated %s to:\n\n`%s`\n' "$SOURCE_REPO" "$short_sha" "$SOURCE_REPO" "$SOURCE_SHA" "$IMAGE_KEY" "$IMAGE_REF")
 
           gh pr create \
             --title "Bump ${IMAGE_NAME} image digest" \
             --body "$body" \
-            --base "$DEFAULT_BRANCH" \
+            --base "$target_base" \
             --head "$branch"
