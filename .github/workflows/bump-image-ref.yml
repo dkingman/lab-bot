@@ -1,0 +1,104 @@
+name: Bump Image Ref
+
+on:
+  workflow_call:
+    inputs:
+      image_key:
+        required: true
+        type: string
+      image_ref:
+        required: true
+        type: string
+      source_repo:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+      image_name:
+        required: true
+        type: string
+      refs_file:
+        required: false
+        type: string
+        default: deploy/image-refs.env
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump_image_ref:
+    name: Open PR to bump image ref
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update image ref
+        env:
+          IMAGE_KEY: ${{ inputs.image_key }}
+          IMAGE_REF: ${{ inputs.image_ref }}
+          REFS_FILE: ${{ inputs.refs_file }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["REFS_FILE"])
+          key = os.environ["IMAGE_KEY"]
+          value = os.environ["IMAGE_REF"]
+
+          if not path.exists():
+            raise FileNotFoundError(f"Image refs file not found: {path}")
+
+          lines = path.read_text().splitlines()
+          updated = False
+
+          for i, line in enumerate(lines):
+            if line.startswith(f"{key}="):
+              lines[i] = f"{key}={value}"
+              updated = True
+              break
+
+          if not updated:
+            lines.append(f"{key}={value}")
+
+          path.write_text("\n".join(lines) + "\n")
+          PY
+
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          IMAGE_KEY: ${{ inputs.image_key }}
+          IMAGE_NAME: ${{ inputs.image_name }}
+          IMAGE_REF: ${{ inputs.image_ref }}
+          REFS_FILE: ${{ inputs.refs_file }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          if git diff --quiet -- "$REFS_FILE"; then
+            echo "No image ref change detected; skipping PR."
+            exit 0
+          fi
+
+          short_sha=$(echo "${SOURCE_SHA}" | cut -c1-7)
+          branch="bump-${IMAGE_NAME}-${short_sha}-${GITHUB_RUN_ID}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add "$REFS_FILE"
+          git commit -m "chore: bump ${IMAGE_NAME} image digest"
+          git push origin "$branch"
+
+          body=$(printf 'Automated digest bump from [%s@%s](https://github.com/%s/commit/%s).\n\nUpdated %s to:\n\n`%s`\n' "$SOURCE_REPO" "$short_sha" "$SOURCE_REPO" "$SOURCE_SHA" "$IMAGE_KEY" "$IMAGE_REF")
+
+          gh pr create \
+            --title "Bump ${IMAGE_NAME} image digest" \
+            --body "$body" \
+            --base "$DEFAULT_BRANCH" \
+            --head "$branch"
